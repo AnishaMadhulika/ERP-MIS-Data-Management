@@ -82,15 +82,22 @@ def seed_demo_accounts(session, department, credentials):
         if user is None:
             user = User(username=username, email=email, role=database_role)
             session.add(user)
-
-        user.username = username
-        user.email = email
-        user.full_name = full_name
-        user.department_id = department.id
-        user.role = database_role
-        user.status = "active"
-        user.must_change_password = False
-        user.set_password(password)
+            user.username = username
+            user.email = email
+            user.full_name = full_name
+            user.department_id = department.id
+            user.role = database_role
+            user.status = "active"
+            user.must_change_password = False
+            user.set_password(password)
+        elif user.status != "active":
+            # Idempotent re-runs must not silently rewrite existing demo
+            # accounts (names, departments, or passwords). An existing
+            # non-active account instead requires an explicit operator fix.
+            raise ValueError(
+                f"Demo {role} account '{username}' already exists with status "
+                f"'{user.status}'. Resolve it manually before re-seeding."
+            )
         session.flush()
         accounts[role] = user
     return accounts

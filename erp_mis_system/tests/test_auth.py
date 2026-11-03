@@ -191,3 +191,91 @@ def test_profile_requires_login_and_shows_own_data_with_activity(client, app):
         b"auth.login",
     ):
         assert marker in response.data
+
+
+def test_logout_is_post_only_and_redirects_to_login(client, app):
+    login(client, "admin", "Admin-Pass-1234!")
+
+    # GET is not allowed: logout must never be a side-effecting GET action.
+    response = client.get("/logout")
+    assert response.status_code == 405
+    with app.app_context():
+        assert db.session.scalar(db.select(User).where(User.username == "admin")) is not None
+
+    response = client.post("/logout", follow_redirects=False)
+    assert response.status_code == 302
+    assert "/login" in response.headers["Location"]
+    followed = client.get(response.headers["Location"])
+    assert followed.status_code == 200
+    assert b"You have been logged out." in followed.data
+    # Session cookie payload is emptied; protected pages redirect to login.
+    response = client.get("/dashboard", follow_redirects=False)
+    assert response.status_code == 302
+    assert "/login" in response.headers["Location"]
+
+
+def test_logout_clears_audit_only_after_authenticated_logout(client, app):
+    import time
+
+    # Anonymous logout must not crash or log anything.
+    response = client.post("/logout", follow_redirects=True)
+    assert b"You have been logged out." in response.data
+
+    login(client, "admin", "Admin-Pass-1234!")
+    with app.app_context():
+        user_id = db.session.scalar(db.select(User.id).where(User.username == "admin"))
+    with client.session_transaction() as sess:
+        sess["last_activity"] = time.time()
+    client.post("/logout", follow_redirects=False)
+    with app.app_context():
+        event = db.session.scalar(
+            db.select(AuditLog).where(
+                AuditLog.action == "auth.logout",
+                AuditLog.actor_user_id == user_id,
+            )
+        )
+        assert event is not None
+
+
+def test_logout_requires_csrf_token_when_csrf_is_enabled(app):
+    # The shared app fixture disables CSRF; enable it just for this test to
+    # prove the logout form/flow respects the global CSRF protection.
+    app.config["WTF_CSRF_ENABLED"] = True
+    with app.app_context():
+        admin = db.session.scalar(db.select(User).where(User.username == "admin"))
+        assert admin is not None
+    client = app.test_client()
+    with client.session_transaction() as sess:
+        sess["_user_id"] = str(db.session.scalar(db.select(User.id).where(User.username == "admin")))
+    page = client.get("/profile")
+    assert page.status_code == 200
+    import re
+
+    match = re.search(rb'name="csrf_token" value="([^"]+)"', page.data)
+    assert match, f"no csrf token in page {page.status_code}"
+    token = match.group(1).decode()
+
+    bad = client.post("/logout", data={"csrf_token": "forged-token-value"})
+    assert bad.status_code == 400
+    with client.session_transaction() as sess:
+        still_authed = sess.get("_user_id")
+    # A hostile/forged request must not clear the session.
+    assert still_authed is not None
+
+    good = client.post("/logout", data={"csrf_token": token})
+    assert good.status_code == 302
+    assert "/login" in good.headers["Location"]
+
+
+def test_authenticated_pages_marked_no_store_but_login_page_stays_cacheable(client, app):
+    login(client, "admin", "Admin-Pass-1234!")
+    response = client.get("/dashboard")
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.headers["Pragma"] == "no-cache"
+
+    client.post("/logout", follow_redirects=False)
+    response = client.get("/login")
+    login_page = client.get("/login")
+    assert login_page.status_code == 200
+    assert "Cache-Control" not in login_page.headers or login_page.headers["Cache-Control"] != "no-store"

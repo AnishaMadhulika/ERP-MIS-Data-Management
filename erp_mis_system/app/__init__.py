@@ -6,9 +6,75 @@ import logging
 
 from flask import Flask, flash, redirect, render_template, request, session, url_for
 from flask_login import current_user, logout_user
+from flask_wtf.csrf import CSRFError
 
 from .config import DevelopmentConfig, ProductionConfig
 from .extensions import csrf, db, limiter, login_manager
+from .utils.validators import strong_enough
+
+
+def _seed_default_departments_and_admin(app):
+    """Create default departments and the configured administrator (first run)."""
+    with app.app_context():
+        from .models import Department, User
+
+        db.create_all()
+
+        default_department_names = ["HR", "Finance", "Sales", "Purchase", "Operations"]
+        departments = {}
+        for department_name in default_department_names:
+            department = db.session.scalar(
+                db.select(Department).where(Department.name == department_name)
+            )
+            if department is None:
+                department = Department(name=department_name, is_active=True)
+                db.session.add(department)
+                db.session.flush()
+            departments[department_name] = department
+
+        primary_department = departments.get("HR") or db.session.scalar(
+            db.select(Department).order_by(Department.id)
+        )
+
+        admin_username = (os.getenv("ADMIN_USERNAME") or "").strip()
+        admin_email = (os.getenv("ADMIN_EMAIL") or "").strip().lower()
+        admin_password = os.getenv("ADMIN_PASSWORD", "")
+        if admin_username or admin_email:
+            admin = db.session.scalar(
+                db.select(User).where(
+                    (User.username == admin_username) | (User.email == admin_email)
+                )
+            )
+            if admin is None:
+                if not admin_password:
+                    # Never create an administrator with a hard-coded default
+                    # password; require the operator to supply one.
+                    app.logger.warning(
+                        "ADMIN_USERNAME/ADMIN_EMAIL are configured but "
+                        "ADMIN_PASSWORD is not set; skipping automatic "
+                        "administrator creation. Run seed.py with ADMIN_PASSWORD "
+                        "set to create the admin account."
+                    )
+                elif not strong_enough(admin_password):
+                    app.logger.warning(
+                        "ADMIN_PASSWORD does not meet the password policy "
+                        "(at least 12 characters and three character groups); "
+                        "skipping automatic administrator creation. Set a "
+                        "stronger ADMIN_PASSWORD and restart, or create the "
+                        "admin with seed.py."
+                    )
+                else:
+                    admin = User(
+                        full_name=os.getenv("ADMIN_FULL_NAME", "System Administrator").strip(),
+                        username=admin_username or "admin",
+                        email=admin_email or "admin@example.com",
+                        department_id=primary_department.id if primary_department else None,
+                        role="admin",
+                        status="active",
+                    )
+                    admin.set_password(admin_password)
+                    db.session.add(admin)
+        db.session.commit()
 
 
 def create_app(config_class=None):
@@ -40,6 +106,17 @@ def create_app(config_class=None):
         raise RuntimeError("Set SECRET_KEY in your environment before starting the app.")
     if not app.config.get("SQLALCHEMY_DATABASE_URI"):
         raise RuntimeError("Set DATABASE_URL in your environment before starting the app.")
+    if app.config.get("USED_SQLITE_FALLBACK") and not (
+        app.config.get("ALLOW_SQLITE_FALLBACK") or app.testing
+    ):
+        # Enforce ALLOW_SQLITE_FALLBACK: without DATABASE_URL the config class
+        # would have silently pointed the app at the local SQLite file, which
+        # must never happen implicitly in production.
+        raise RuntimeError(
+            "DATABASE_URL is not set. Refusing to start on the local SQLite "
+            "fallback. Set DATABASE_URL, or set ALLOW_SQLITE_FALLBACK=true to "
+            "explicitly allow the local SQLite database."
+        )
 
     db.init_app(app)
     login_manager.init_app(app)
@@ -55,47 +132,7 @@ def create_app(config_class=None):
     limiter.init_app(app)
 
     if initialize_database and not app.config.get("TESTING", False):
-        with app.app_context():
-            from .models import Department, User
-
-            db.create_all()
-
-            default_department_names = ["HR", "Finance", "Sales", "Purchase", "Operations"]
-            departments = {}
-            for department_name in default_department_names:
-                department = db.session.scalar(
-                    db.select(Department).where(Department.name == department_name)
-                )
-                if department is None:
-                    department = Department(name=department_name, is_active=True)
-                    db.session.add(department)
-                    db.session.flush()
-                departments[department_name] = department
-
-            primary_department = departments.get("HR") or db.session.scalar(
-                db.select(Department).order_by(Department.id)
-            )
-
-            admin_username = (os.getenv("ADMIN_USERNAME") or "").strip()
-            admin_email = (os.getenv("ADMIN_EMAIL") or "").strip().lower()
-            if admin_username or admin_email:
-                admin = db.session.scalar(
-                    db.select(User).where(
-                        (User.username == admin_username) | (User.email == admin_email)
-                    )
-                )
-                if admin is None:
-                    admin = User(
-                        full_name=os.getenv("ADMIN_FULL_NAME", "System Administrator").strip(),
-                        username=admin_username or "admin",
-                        email=admin_email or "admin@example.com",
-                        department_id=primary_department.id if primary_department else None,
-                        role="admin",
-                        status="active",
-                    )
-                    admin.set_password(os.getenv("ADMIN_PASSWORD", "Admin-Pass-1234!"))
-                    db.session.add(admin)
-            db.session.commit()
+        _seed_default_departments_and_admin(app)
 
     log_directory = Path(app.instance_path) / "logs"
     log_directory.mkdir(parents=True, exist_ok=True)
@@ -173,6 +210,23 @@ def create_app(config_class=None):
     def inject_current_year():
         return {"current_year": datetime.now(timezone.utc).year}
 
+    @app.after_request
+    def prevent_cached_private_pages(response):
+        """Do not let browsers/proxies retain authenticated HTML pages.
+
+        Without this, back-button bfcache or browser cache can redisplay a
+        page that was rendered for a single authentication context after
+        logout (actions would fail server-side, but content may be re-shown).
+        Static assets and anonymous pages keep normal caching behaviour; the
+        HTMX personal-data fragment already sends its own private directive.
+        """
+        if response.mimetype == "text/html" and current_user.is_authenticated:
+            # Do not override directives a route already sent explicitly (e.g.
+            # the HTMX personal-data fragment's private, short-lived caching).
+            response.headers.setdefault("Cache-Control", "no-store")
+            response.headers.setdefault("Pragma", "no-cache")
+        return response
+
     @app.before_request
     def enforce_idle_timeout():
         if not current_user.is_authenticated:
@@ -223,6 +277,22 @@ def create_app(config_class=None):
             flash("Change your temporary password to continue.", "warning")
             return redirect(url_for("auth.change_password"))
         return None
+
+    @app.errorhandler(CSRFError)
+    def csrf_failure(error):
+        # A missing/expired CSRF token (stale session, cached form, restarted
+        # server) is a client-protocol problem, so the response status stays
+        # 400 instead of a redirect; the flash message plus the login form
+        # keep the recovery flow friendly.
+        app.logger.warning(
+            "CSRF failure on %s: %s",
+            request.path,
+            error.description,
+        )
+        from .auth.forms import LoginForm
+
+        flash("Your session has expired. Please try again.", "warning")
+        return render_template("auth/login.html", form=LoginForm()), 400
 
     @app.errorhandler(403)
     def forbidden(_error):

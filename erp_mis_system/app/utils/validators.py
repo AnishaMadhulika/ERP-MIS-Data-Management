@@ -1,6 +1,7 @@
 from collections import defaultdict
 from datetime import date, time
 from typing import Any
+import re
 
 
 EMPLOYEE_REQUIRED_FIELDS = (
@@ -63,3 +64,15 @@ def invalid_time_range(in_time: time | None, out_time: time | None) -> bool:
 
 def is_future_date(value: date | None, today: date | None = None) -> bool:
     return value is not None and value > (today or date.today())
+
+
+def strong_enough(password: str | None) -> bool:
+    """Password policy: at least 12 characters and three of four character groups."""
+    password = password or ""
+    groups = (
+        bool(re.search(r"[a-z]", password)),
+        bool(re.search(r"[A-Z]", password)),
+        bool(re.search(r"\d", password)),
+        bool(re.search(r"[^A-Za-z0-9]", password)),
+    )
+    return len(password) >= 12 and sum(groups) >= 3

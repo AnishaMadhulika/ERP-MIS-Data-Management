@@ -49,7 +49,9 @@ For a new database, configure the setup `DATABASE_URL` temporarily and run:
 python seed.py
 ```
 
-For an existing database, take a verified backup and apply the applicable numbered migrations in order (002, 003, 004, 005) exactly once. New databases created from current models already include those columns/indexes; do not replay old migrations against them. After the seed/migration steps, set the restricted runtime account in production `DATABASE_URL`.
+For an existing database, take a verified backup and apply the applicable numbered migrations in order (002, 003, 004, 005, 006, 007) exactly once: 005 adds audit IP columns and reporting indexes, 006 adds the employee list sort index, and 007 adds the employee personal-data columns required by the current models. New databases created from current models already include those columns/indexes; do not replay old migrations against them. After the seed/migration steps, set the restricted runtime account in production `DATABASE_URL`.
+
+**Database-engine note.** The numbered migrations in `migrations/` are written in **MySQL 8 DDL** (`AUTO_INCREMENT`, `ADD KEY`, `AFTER` column ordering, `ENGINE=InnoDB`). They apply to the legacy Railway MySQL source only. A PostgreSQL target (see §8) cannot run them as-is; instead, create the PostgreSQL schema from the current models — `python seed.py` (or any `db.create_all()`) already produces every table, column, index, and CHECK constraint that migrations 002–007 add, including all migration-007 employee personal-data fields. Then move existing data with the safe export/import helper `scripts/mysql_to_postgresql_migration.sh`. Do not attempt to run `migrations/*.sql` verbatim against PostgreSQL or SQLite.
 
 The first admin is the account configured in `.env` as `ADMIN_USERNAME` and `ADMIN_PASSWORD`; `seed.py` creates it only if absent and does not print the password or overwrite an existing account. There is no shared default password. Sign in and immediately change the initial admin password if it was delivered to the operator in a less secure channel.
 
@@ -88,6 +90,8 @@ TRUST_PROXY=true PROXY_FIX_HOPS=1 gunicorn \
 ```
 
 Use a systemd service (or approved supervisor) with `User=erp-mis`, `Group=erp-mis`, `WorkingDirectory=/srv/erp_mis_system`, the venv Gunicorn path, and environment loaded from a root/service-readable protected file. The service should restart on failure, have no interactive shell privileges, and bind only to loopback. Do not run Flask's development server in production.
+
+Rate-limit counters (login 10/min, register 5/min) live in process memory by default. With multiple Gunicorn workers each worker keeps its own counter, so the effective limit is multiplied by the worker count. For consistent limits across workers, set `RATELIMIT_STORAGE_URI` (for example `redis://127.0.0.1:6379/0`) and install the matching backend package (e.g. `redis`); see `.env.example`.
 
 Copy [deploy/nginx/erp_mis_system.conf](../deploy/nginx/erp_mis_system.conf) to `/etc/nginx/sites-available/erp_mis_system`, replace `erp.example.com` and certificate paths, enable the site, validate with `sudo nginx -t`, then reload Nginx. Provision/renew the certificate using the organization's certificate process (for example, Certbot). The sample redirects HTTP to HTTPS, forwards only overwritten trusted headers, serves static files, and limits request bodies to the app's 2 MiB upload limit.
 
@@ -174,7 +178,7 @@ The production database target for the Railway MySQL -> Render Managed PostgreSQ
 - Set the web service environment variable to the Render internal database URL:
   `DATABASE_URL=<RENDER_INTERNAL_DATABASE_URL>`
 - The application resolves `SQLALCHEMY_DATABASE_URI` from `DATABASE_URL` (plain string; `postgres://` is normalized to `postgresql+psycopg://`) and installs `psycopg[binary]` as the PostgreSQL driver in place of PyMySQL.
-- Keep `ALLOW_SQLITE_FALLBACK=false` in production so database configuration failures are not hidden by a local SQLite database.
+- Startup enforces the SQLite fallback policy: without `DATABASE_URL` the app refuses to start, and setting `ALLOW_SQLITE_FALLBACK=true` is the only way to opt into the local SQLite file. Keep it `false` in production so database configuration failures are not hidden by a local SQLite database.
 - Render build command: `pip install -r requirements.txt`. Render start command: `gunicorn wsgi:app --workers 3 --bind 0.0.0.0:10000 --access-logfile - --error-logfile -` (or your configured service command).
 - Database initialization: `wsgi.py` does not create the production schema automatically; run schema setup/migrations against the Render PostgreSQL before release.
 - Migration helper: `scripts/mysql_to_postgresql_migration.sh`; keep Railway MySQL backup until the PostgreSQL migration is verified.

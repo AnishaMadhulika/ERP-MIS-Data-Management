@@ -11,6 +11,8 @@ from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
+from werkzeug.utils import secure_filename
+
 from ..extensions import db
 from ..models import AttendanceRecord, Department, Employee, utcnow
 from ..utils.audit import log_action
@@ -22,6 +24,9 @@ PER_PAGE = 10
 IMPORT_COLUMNS = ("employee_code", "date", "status", "in_time", "out_time", "remarks")
 DAY_STATS_STATUSES = ("present", "absent", "late", "leave", "half_day")
 EDITABLE_DAYS = 7
+# Keep exports bounded like the operations reports (366-day cap): an unbounded
+# range lets a single request stream the whole attendance table into memory.
+MAX_EXPORT_RANGE_DAYS = 366
 
 
 def scoped_employees(active_only=False):
@@ -628,7 +633,7 @@ def import_excel():
         if upload is None or not upload.filename:
             flash("Choose an .xlsx workbook.", "danger")
             return render_template("attendance/import.html", row_results=row_results, active_nav="attendance")
-        if Path(upload.filename).suffix.lower() != ".xlsx":
+        if Path(secure_filename(upload.filename)).suffix.lower() != ".xlsx":
             flash("Only .xlsx workbooks are supported.", "danger")
             return render_template("attendance/import.html", row_results=row_results, active_nav="attendance")
         try:
@@ -1066,6 +1071,8 @@ def export(file_format):
         abort(400, description="Enter valid export dates.")
     if start_date and end_date and start_date > end_date:
         abort(400, description="Start date must not be after end date.")
+    if start_date and end_date and (end_date - start_date).days > MAX_EXPORT_RANGE_DAYS:
+        abort(400, description="Export date range must not exceed one year.")
     department_id = request.args.get("department_id", type=int)
     employee_id = request.args.get("employee_id", type=int)
     status_filter = request.args.get("status", "")

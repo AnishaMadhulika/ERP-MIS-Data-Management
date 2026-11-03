@@ -7,7 +7,7 @@ A role-based ERP data-management and management-information system for centraliz
 ## Requirements
 
 - Python 3.13
-- MySQL 8.0.16+
+- Database: MySQL 8.0.16+ (legacy Railway path) or managed PostgreSQL such as Render (current migration target; see §8 of the deployment guide)
 - Windows Server with Waitress, or Linux with Gunicorn and Nginx
 - HTTPS reverse proxy/TLS certificate for production
 
@@ -26,12 +26,17 @@ Python application/server/test dependencies are pinned in `requirements.txt`.
    ```
 
    Linux: `python3.13 -m venv .venv && . .venv/bin/activate && python -m pip install -r requirements.txt`
-3. Copy `.env.example` to `.env`, replace all placeholders, generate a random secret key, and securely configure MySQL credentials.
+3. Copy `.env.example` to `.env`, replace all placeholders, generate a random secret key, and securely configure the database credentials.
 4. Create the database and restricted runtime account as described in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 5. On a new database, run `python seed.py` once to create the initial schema, General department, and administrator. On an existing database, back up first and apply only the required numbered migrations exactly once in order.
 6. Optional demo setup: keep `DATABASE_URL` pointed at the same database used by the app, set private `DEMO_MANAGER_PASSWORD` and `DEMO_STAFF_PASSWORD` values, then run `python seed_demo.py`. It adds one Operations department, five employees, previous-month attendance, a pending Manager review example, and active Manager/Staff demo accounts. It is safe to rerun and preserves existing records.
 7. Start production using [Waitress on Windows](docs/DEPLOYMENT.md#4-windows-with-waitress) or [Gunicorn and Nginx on Linux](docs/DEPLOYMENT.md#5-linux-with-gunicorn-and-nginx). Do not use Flask's development server in production.
 8. Run tests before delivery: `python -m pytest`.
+
+### Database setup paths and migrations
+
+- **MySQL 8 (legacy path).** For an existing MySQL database, back up first and apply the numbered files in `migrations/` (002–007) exactly once in order using the DBA identity; see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#2-create-a-restricted-application-database-identity) and its §6 backup/restore procedure.
+- **PostgreSQL (current target, e.g. Render).** The numbered files in `migrations/` are **MySQL-specific SQL** (`AUTO_INCREMENT`, `ADD KEY`, `AFTER` column ordering, `ENGINE=InnoDB`) and **must not be run against PostgreSQL or SQLite**. PostgreSQL deployments create the schema from the current SQLAlchemy models — `python seed.py` (or any `db.create_all()`) already produces every table, column, index, and CHECK constraint that migrations 002–007 add, including the migration-007 employee personal-data fields. Then migrate existing data with `scripts/mysql_to_postgresql_migration.sh`; keep the source MySQL backup until the PostgreSQL migration is verified. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#8-render-managed-postgresql-migration-target).
 
 ## Initial administrator login
 
@@ -48,7 +53,7 @@ Demo Manager can review the sample pending attendance record and see Operations 
 | Variable | Purpose |
 |---|---|
 | `SECRET_KEY` | Random, private Flask signing/CSRF secret; required |
-| `DATABASE_URL` | SQLAlchemy MySQL/PyMySQL URL; required |
+| `DATABASE_URL` | SQLAlchemy PostgreSQL/MySQL URL; required — startup refuses to run without it unless `ALLOW_SQLITE_FALLBACK` is enabled |
 | `ADMIN_USERNAME` | Initial administrator username used by `seed.py` |
 | `ADMIN_PASSWORD` | Initial administrator password; at least 12 characters and 3 character classes |
 | `ADMIN_EMAIL` | Initial administrator email |
@@ -57,7 +62,7 @@ Demo Manager can review the sample pending attendance record and see Operations 
 | `DEMO_STAFF_PASSWORD` | Optional private password for the active demo Data-entry account |
 | `APP_ENV` | `production` by default; `development` opts into development config |
 | `SESSION_COOKIE_SECURE` | `true` for HTTPS; production config always enforces secure cookies |
-| `ALLOW_SQLITE_FALLBACK` | Set `false` in production so database configuration failures are not hidden by a local SQLite database |
+| `ALLOW_SQLITE_FALLBACK` | Enforced at startup: with no `DATABASE_URL` the app refuses to start on the local SQLite file unless this is `true` (development config allows it by default) |
 | `TRUST_PROXY` | Enable `ProxyFix` only behind a trusted reverse proxy |
 | `PROXY_FIX_HOPS` | Number of trusted reverse-proxy hops; match actual topology |
 | `MYSQL_DATABASE` | Optional database name for `scripts/backup_mysql.sh` |
@@ -82,7 +87,7 @@ app/
   templates/          shared and module-specific Jinja templates
   static/             CSS and JavaScript
   utils/              RBAC, audit, validation helpers
-migrations/           ordered MySQL migrations for existing databases
+migrations/           ordered MySQL-only migrations for existing MySQL databases; never apply to PostgreSQL or SQLite
 scripts/              operations scripts, including MySQL backup
 deploy/nginx/         example reverse-proxy configuration
 docs/                 deployment guide and role-specific user manual

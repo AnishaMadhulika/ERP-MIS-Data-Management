@@ -1,5 +1,4 @@
 import os
-import re
 import sys
 
 from dotenv import load_dotenv
@@ -9,16 +8,7 @@ from werkzeug.security import generate_password_hash
 from app import create_app
 from app.extensions import db
 from app.models import Department, User
-
-
-def strong_enough(password):
-    groups = (
-        bool(re.search(r"[a-z]", password)),
-        bool(re.search(r"[A-Z]", password)),
-        bool(re.search(r"\d", password)),
-        bool(re.search(r"[^A-Za-z0-9]", password)),
-    )
-    return len(password) >= 12 and sum(groups) >= 3
+from app.utils.validators import strong_enough
 
 
 def main():

@@ -281,7 +281,7 @@ def logout():
         logout_user()
     session.clear()
     flash("You have been logged out.", "info")
-    return redirect(url_for("main.index"))
+    return redirect(url_for("auth.login"))
 
 
 @auth_bp.route("/change-password", methods=["GET", "POST"])

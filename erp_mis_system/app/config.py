@@ -32,12 +32,24 @@ class Config:
     SECRET_KEY = os.getenv("SECRET_KEY")
     # Plain string (not a @property) so Flask stores a real URL string that
     # Flask-SQLAlchemy can consume; tests override this with their own SQLite.
-    _database_url = os.getenv("DATABASE_URL") or _sqlite_fallback_uri()
+    _database_url = (os.getenv("DATABASE_URL") or "").strip()
+    if _database_url:
+        USED_SQLITE_FALLBACK = False
+    else:
+        # No DATABASE_URL configured: remember that startup is pointing at the
+        # local SQLite file so create_app can refuse to do so in production
+        # unless ALLOW_SQLITE_FALLBACK is explicitly enabled.
+        _database_url = _sqlite_fallback_uri()
+        USED_SQLITE_FALLBACK = True
     if _database_url.startswith("postgres://"):
         _database_url = _database_url.replace("postgres://", "postgresql://", 1)
     if _database_url.startswith("postgresql://") and "+psycopg" not in _database_url:
         _database_url = _database_url.replace("postgresql://", "postgresql+psycopg://", 1)
     SQLALCHEMY_DATABASE_URI = _database_url
+    # Local SQLite fallback policy. False by default (fail closed); development
+    # config allows it so a fresh checkout runs locally, production must set
+    # ALLOW_SQLITE_FALLBACK=true explicitly to opt in.
+    ALLOW_SQLITE_FALLBACK = os.getenv("ALLOW_SQLITE_FALLBACK", "false").lower() == "true"
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     SQLALCHEMY_ENGINE_OPTIONS = _engine_options()
     WTF_CSRF_TIME_LIMIT = 3600
@@ -69,3 +81,6 @@ class DevelopmentConfig(Config):
     ALLOW_DEBUG = True
     SESSION_COOKIE_SECURE = False
     REMEMBER_COOKIE_SECURE = False
+    # Development is allowed to run without DATABASE_URL on the local SQLite
+    # file; production (ProductionConfig) inherits the strict default false.
+    ALLOW_SQLITE_FALLBACK = True
