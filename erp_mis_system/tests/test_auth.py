@@ -214,6 +214,25 @@ def test_logout_is_post_only_and_redirects_to_login(client, app):
     assert "/login" in response.headers["Location"]
 
 
+def test_logout_clears_remembered_login(client):
+    client.post(
+        "/login",
+        data={
+            "username": "admin",
+            "password": "Admin-Pass-1234!",
+            "remember": "y",
+        },
+    )
+
+    response = client.post("/logout", follow_redirects=True)
+
+    assert response.status_code == 200
+    assert b"You have been logged out." in response.data
+    protected_response = client.get("/dashboard", follow_redirects=False)
+    assert protected_response.status_code == 302
+    assert "/login" in protected_response.headers["Location"]
+
+
 def test_logout_clears_audit_only_after_authenticated_logout(client, app):
     import time
 

@@ -243,8 +243,8 @@ def create_app(config_class=None):
                 {"reason": "account_inactive"},
             )
             db.session.commit()
-            logout_user()
             session.clear()
+            logout_user()
             flash("This account is no longer active. Please contact an administrator.", "warning")
             return redirect(url_for("auth.login"))
 
@@ -263,8 +263,8 @@ def create_app(config_class=None):
                 {"reason": "idle_timeout"},
             )
             db.session.commit()
-            logout_user()
             session.clear()
+            logout_user()
             flash("You were logged out after 30 minutes of inactivity. Please log in again.", "warning")
             return redirect(url_for("auth.login"))
 
